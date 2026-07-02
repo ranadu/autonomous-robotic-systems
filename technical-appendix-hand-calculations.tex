@@ -1,0 +1,711 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  urlcolor=blue!50!black
+}
+
+\title{\textbf{Autonomous Robotic Systems: Manipulation, Perception, and Navigation}\\
+\large Technical Appendix and Hand Calculations}
+\author{Portfolio Reconstruction of AER627 Space Robotics Projects}
+\date{}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\T}{^{T}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\cOne}{\cos\theta_1}
+\newcommand{\sOne}{\sin\theta_1}
+\newcommand{\cTwo}{\cos(\theta_1+\theta_2)}
+\newcommand{\sTwo}{\sin(\theta_1+\theta_2)}
+\newcommand{\wrap}{\operatorname{wrap}}
+
+\begin{document}
+\maketitle
+
+\section*{Purpose of This Appendix}
+
+This appendix collects the hand calculations that support the portfolio rebuild of the
+AER627 robotics project sequence. The original course used LEGO EV3 hardware and
+MATLAB. This reconstruction uses simulation, but the same engineering calculations
+are still useful for explaining the design: actuator calibration, camera-based pose
+estimation, manipulator kinematics, Jacobians, static loading, differential-drive
+motion, and path planning.
+
+Where the original assignment referred to a figure, the geometry used here is stated
+explicitly before the calculation. This is important because a portfolio document
+should not hide assumptions.
+
+\tableofcontents
+\newpage
+
+\section{Project 1: Actuation, Homing, and Vision Foundations}
+
+\subsection{Gear Ratio and Output Angle}
+
+For a geared rotary joint, the motor encoder measures motor angle $\theta_m$, but
+the useful command is usually the output angle $\theta_o$. If gear $i$ drives gear
+$i+1$, with tooth counts $N_i$ and $N_{i+1}$, then the angular speed ratio for that
+stage is
+\begin{equation}
+  \frac{\omega_{i+1}}{\omega_i} = \frac{N_i}{N_{i+1}}.
+\end{equation}
+
+For a compound gear train, the total output-to-motor ratio is
+\begin{equation}
+  G = \frac{\theta_o}{\theta_m}
+    = \prod_{k=1}^{n} \frac{N_{\mathrm{driver},k}}{N_{\mathrm{driven},k}}.
+\end{equation}
+
+Thus the commanded motor angle for a desired output angle is
+\begin{equation}
+  \theta_m^{\mathrm{cmd}} = \frac{\theta_o^{\mathrm{cmd}} - \theta_{o,0}}{G},
+\end{equation}
+where $\theta_{o,0}$ is the output angle after homing.
+
+\subsection{Homing Repeatability}
+
+EV3 motor encoders measure relative rotation. A homing switch provides an approximate
+absolute reference. If $n$ homing trials produce measured home offsets
+$h_1,h_2,\ldots,h_n$, then the mean home offset is
+\begin{equation}
+  \bar{h} = \frac{1}{n}\sum_{i=1}^{n} h_i,
+\end{equation}
+and the sample standard deviation is
+\begin{equation}
+  s_h = \sqrt{\frac{1}{n-1}\sum_{i=1}^{n}(h_i-\bar{h})^2}.
+\end{equation}
+
+A small $s_h$ indicates that the homing mechanism is repeatable. A nonzero
+$\bar{h}$ indicates a repeatable bias, which can usually be compensated in software.
+
+\subsection{Actuator Accuracy and Bias}
+
+For a commanded output angle $\theta_{o,i}^{\mathrm{cmd}}$ and measured output angle
+$\theta_{o,i}^{\mathrm{meas}}$, define the error
+\begin{equation}
+  e_i = \theta_{o,i}^{\mathrm{meas}} - \theta_{o,i}^{\mathrm{cmd}}.
+\end{equation}
+
+The mean bias, root-mean-square error, and repeatability are
+\begin{align}
+  \bar{e} &= \frac{1}{n}\sum_{i=1}^{n} e_i,\\
+  e_{\mathrm{RMS}} &= \sqrt{\frac{1}{n}\sum_{i=1}^{n}e_i^2},\\
+  s_e &= \sqrt{\frac{1}{n-1}\sum_{i=1}^{n}(e_i-\bar{e})^2}.
+\end{align}
+
+If the error changes approximately linearly with command angle, a simple calibration
+model may be fitted:
+\begin{equation}
+  \theta_o^{\mathrm{meas}} = a\theta_o^{\mathrm{cmd}} + b.
+\end{equation}
+The corrected command is then
+\begin{equation}
+  \theta_o^{\mathrm{cmd,corr}} = \frac{\theta_o^{\mathrm{desired}} - b}{a}.
+\end{equation}
+
+\subsection{Camera Calibration Model}
+
+For a pinhole camera with intrinsic matrix
+\begin{equation}
+  K =
+  \begin{bmatrix}
+    f_x & 0 & c_x\\
+    0 & f_y & c_y\\
+    0 & 0 & 1
+  \end{bmatrix},
+\end{equation}
+a 3D point $\bm{p}_C=[X\;Y\;Z]\T$ in the camera frame projects to image coordinates
+\begin{equation}
+  s
+  \begin{bmatrix}
+    u\\v\\1
+  \end{bmatrix}
+  =
+  K
+  \begin{bmatrix}
+    X\\Y\\Z
+  \end{bmatrix}.
+\end{equation}
+
+Radial distortion is often modeled as
+\begin{align}
+  x_d &= x(1+k_1r^2+k_2r^4+k_3r^6),\\
+  y_d &= y(1+k_1r^2+k_2r^4+k_3r^6),
+\end{align}
+where $x=X/Z$, $y=Y/Z$, and $r^2=x^2+y^2$.
+
+\subsection{AprilTag Relative Pose}
+
+An AprilTag detection returns the pose of tag $i$ relative to the camera:
+\begin{equation}
+  T_C^i =
+  \begin{bmatrix}
+    R_C^i & \bm{p}_C^i\\
+    \bm{0}\T & 1
+  \end{bmatrix}.
+\end{equation}
+
+If one tag is selected as the origin tag $O$, the pose of tag $i$ relative to that
+origin is
+\begin{equation}
+  T_O^i = (T_C^O)^{-1}T_C^i.
+\end{equation}
+
+For a stationary tag, temporal variation can be estimated using repeated measurements:
+\begin{align}
+  \bar{\bm{p}} &= \frac{1}{n}\sum_{i=1}^{n}\bm{p}_i,\\
+  \Sigma_p &= \frac{1}{n-1}\sum_{i=1}^{n}(\bm{p}_i-\bar{\bm{p}})
+  (\bm{p}_i-\bar{\bm{p}})\T.
+\end{align}
+The square roots of the diagonal entries of $\Sigma_p$ give approximate translational
+standard deviations.
+
+\newpage
+\section{Project 2: Planar Manipulator Kinematics, Jacobian, and Static Loading}
+
+\subsection{Assumed Manipulator Geometry}
+
+The Project 2 written problem asks for forward kinematics, screw axes, Jacobians,
+velocity, and joint loading for a planar four-joint manipulator. Because the original
+figure is not reproduced here, the following standard planar geometry is used:
+
+\begin{itemize}
+  \item Joint 1: revolute joint about the global $z$ axis.
+  \item Joint 2: revolute joint about the global $z$ axis at the end of link 1.
+  \item Joint 3: prismatic joint extending along the local second-link direction.
+  \item Joint 4: revolute wrist joint about the local $z$ axis.
+\end{itemize}
+
+Let $L_1$ and $L_2$ be the nominal link lengths. The prismatic displacement is
+$\theta_3$, so the effective second-link length is
+\begin{equation}
+  d = L_2+\theta_3.
+\end{equation}
+
+\subsection{Forward Kinematics by Geometry}
+
+The end-effector position in the inertial frame is
+\begin{equation}
+  \bm{r}_{1,e} =
+  \begin{bmatrix}
+    x\\y\\0
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    L_1\cos\theta_1 + d\cos(\theta_1+\theta_2)\\
+    L_1\sin\theta_1 + d\sin(\theta_1+\theta_2)\\
+    0
+  \end{bmatrix}.
+\end{equation}
+
+The planar end-effector orientation is
+\begin{equation}
+  \theta = \theta_1+\theta_2+\theta_4.
+\end{equation}
+
+The homogeneous transform is therefore
+\begin{equation}
+  T_{1,e} =
+  \begin{bmatrix}
+    \cos\theta & -\sin\theta & 0 & x\\
+    \sin\theta & \cos\theta & 0 & y\\
+    0 & 0 & 1 & 0\\
+    0 & 0 & 0 & 1
+  \end{bmatrix}.
+\end{equation}
+
+\subsection{Zero-Configuration Pose}
+
+At $\theta_1=\theta_2=\theta_3=\theta_4=0$, the end effector is located at
+\begin{equation}
+  \bm{r}_{1,e}(0) =
+  \begin{bmatrix}
+    L_1+L_2\\0\\0
+  \end{bmatrix},
+\end{equation}
+with zero orientation. Thus
+\begin{equation}
+  T_{1,e}(0) =
+  \begin{bmatrix}
+    1 & 0 & 0 & L_1+L_2\\
+    0 & 1 & 0 & 0\\
+    0 & 0 & 1 & 0\\
+    0 & 0 & 0 & 1
+  \end{bmatrix}.
+\end{equation}
+
+\subsection{Screw Axes and Unit Twists}
+
+For a revolute joint with axis direction $\bm{\omega}$ through point $\bm{q}$,
+the space-frame twist is
+\begin{equation}
+  V =
+  \begin{bmatrix}
+    \bm{v}\\\bm{\omega}
+  \end{bmatrix},
+  \qquad
+  \bm{v}=-\bm{\omega}\times\bm{q}.
+\end{equation}
+
+For a prismatic joint translating along unit direction $\bm{a}$,
+\begin{equation}
+  V =
+  \begin{bmatrix}
+    \bm{a}\\\bm{0}
+  \end{bmatrix}.
+\end{equation}
+
+Using the zero configuration, the four space twists are
+\begin{align}
+  V_1 &=
+  \begin{bmatrix}
+    0\\0\\0\\0\\0\\1
+  \end{bmatrix},\\
+  V_2 &=
+  \begin{bmatrix}
+    0\\-L_1\\0\\0\\0\\1
+  \end{bmatrix},\\
+  V_3 &=
+  \begin{bmatrix}
+    1\\0\\0\\0\\0\\0
+  \end{bmatrix},\\
+  V_4 &=
+  \begin{bmatrix}
+    0\\-(L_1+L_2)\\0\\0\\0\\1
+  \end{bmatrix}.
+\end{align}
+
+The product-of-exponentials form is
+\begin{equation}
+  T_{1,e}(\bm{\theta}) =
+  e^{[V_1]\theta_1}
+  e^{[V_2]\theta_2}
+  e^{[V_3]\theta_3}
+  e^{[V_4]\theta_4}
+  T_{1,e}(0).
+\end{equation}
+
+\subsection{Jacobian from the Geometric Kinematics}
+
+Differentiating the forward kinematics gives the translational Jacobian
+\begin{equation}
+  J_v =
+  \begin{bmatrix}
+    -L_1\sin\theta_1-d\sin(\theta_1+\theta_2) &
+    -d\sin(\theta_1+\theta_2) &
+    \cos(\theta_1+\theta_2) &
+    0\\
+    L_1\cos\theta_1+d\cos(\theta_1+\theta_2) &
+    d\cos(\theta_1+\theta_2) &
+    \sin(\theta_1+\theta_2) &
+    0\\
+    0 & 0 & 0 & 0
+  \end{bmatrix}.
+\end{equation}
+
+The angular velocity is
+\begin{equation}
+  \omega_z = \dot{\theta}_1+\dot{\theta}_2+\dot{\theta}_4,
+\end{equation}
+so the angular Jacobian is
+\begin{equation}
+  J_\omega =
+  \begin{bmatrix}
+    0 & 0 & 0 & 0\\
+    0 & 0 & 0 & 0\\
+    1 & 1 & 0 & 1
+  \end{bmatrix}.
+\end{equation}
+
+The full space Jacobian is
+\begin{equation}
+  J_s =
+  \begin{bmatrix}
+    J_v\\J_\omega
+  \end{bmatrix}.
+\end{equation}
+
+The body Jacobian is related to the space Jacobian by
+\begin{equation}
+  J_b = \operatorname{Ad}_{T_{1,e}^{-1}}J_s,
+\end{equation}
+where $\operatorname{Ad}_{T}$ is the adjoint transformation associated with the
+homogeneous transform $T$.
+
+\subsection{Numerical Velocity Example}
+
+Given
+\[
+  L_1=L_2=1\ \mathrm{m},\quad
+  \theta_1=\frac{\pi}{4},\quad
+  \theta_2=\frac{\pi}{4},\quad
+  \theta_3=0.5\ \mathrm{m},\quad
+  \theta_4=-\frac{\pi}{8},
+\]
+the effective second-link length is $d=1.5\ \mathrm{m}$. The joint rates are
+\[
+  \dot{\theta}_1=5^\circ/\mathrm{s}=0.0873\ \mathrm{rad/s},\quad
+  \dot{\theta}_2=10^\circ/\mathrm{s}=0.1745\ \mathrm{rad/s},\quad
+  \dot{\theta}_3=0.1\ \mathrm{m/s},\quad
+  \dot{\theta}_4=0.
+\]
+
+At this configuration, $\sin\theta_1=\cos\theta_1=0.7071$,
+$\sin(\theta_1+\theta_2)=1$, and $\cos(\theta_1+\theta_2)=0$. Therefore,
+\begin{equation}
+  J_v =
+  \begin{bmatrix}
+    -2.2071 & -1.5000 & 0 & 0\\
+    0.7071 & 0 & 1 & 0\\
+    0 & 0 & 0 & 0
+  \end{bmatrix}.
+\end{equation}
+
+The end-effector translational velocity is
+\begin{equation}
+  \bm{v}_{1,e} =
+  J_v\dot{\bm{\theta}}
+  =
+  \begin{bmatrix}
+    -0.4544\\
+    0.1617\\
+    0
+  \end{bmatrix}
+  \ \mathrm{m/s}.
+\end{equation}
+
+The angular velocity is
+\begin{equation}
+  \bm{\omega}_{1,e} =
+  \begin{bmatrix}
+    0\\0\\0.2618
+  \end{bmatrix}
+  \ \mathrm{rad/s}.
+\end{equation}
+
+\subsection{Static Joint Loading}
+
+For an end-effector wrench
+\begin{equation}
+  F =
+  \begin{bmatrix}
+    \bm{f}\\\bm{g}
+  \end{bmatrix},
+\end{equation}
+the generalized joint loads are
+\begin{equation}
+  \bm{\tau} = J_s\T F.
+\end{equation}
+
+Using
+\[
+  \bm{f} =
+  \begin{bmatrix}
+    5\\5\\0
+  \end{bmatrix}\ \mathrm{N},
+  \qquad
+  \bm{g} =
+  \begin{bmatrix}
+    0\\0\\1
+  \end{bmatrix}\ \mathrm{N\,m},
+\]
+the joint loads are
+\begin{equation}
+  \bm{\tau}
+  =
+  \begin{bmatrix}
+    -6.50\\
+    -6.50\\
+    5.00\\
+    1.00
+  \end{bmatrix}.
+\end{equation}
+The first, second, and fourth entries are torques in $\mathrm{N\,m}$. The third
+entry is the prismatic joint force in $\mathrm{N}$.
+
+\newpage
+\section{Project 3: Two-Link Planar Drawing Manipulator}
+
+\subsection{Forward Kinematics}
+
+For a two-link planar arm with link lengths $l_1$ and $l_2$ and joint angles
+$q_1$ and $q_2$, the end-effector position is
+\begin{equation}
+  \bm{r}(q_1,q_2) =
+  \begin{bmatrix}
+    x\\y
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    l_1\cos q_1 + l_2\cos(q_1+q_2)\\
+    l_1\sin q_1 + l_2\sin(q_1+q_2)
+  \end{bmatrix}.
+\end{equation}
+
+The end-effector drawing orientation is not controlled independently in this
+two-joint model. The pen position is the controlled quantity.
+
+\subsection{Reachable Workspace}
+
+Let
+\begin{equation}
+  r = \sqrt{x^2+y^2}.
+\end{equation}
+The point $(x,y)$ is reachable if
+\begin{equation}
+  |l_1-l_2| \le r \le l_1+l_2.
+\end{equation}
+The outer boundary is the maximum reach of the arm; the inner boundary is the
+unreachable region caused by the finite difference between link lengths.
+
+\subsection{Inverse Kinematics}
+
+Using the law of cosines,
+\begin{equation}
+  \cos q_2 = \frac{x^2+y^2-l_1^2-l_2^2}{2l_1l_2}.
+\end{equation}
+
+The elbow-up and elbow-down solutions are
+\begin{equation}
+  q_2 = \pm \cos^{-1}
+  \left(
+    \frac{x^2+y^2-l_1^2-l_2^2}{2l_1l_2}
+  \right).
+\end{equation}
+
+For either value of $q_2$,
+\begin{equation}
+  q_1 =
+  \operatorname{atan2}(y,x)
+  -
+  \operatorname{atan2}
+  \left(
+    l_2\sin q_2,\,
+    l_1+l_2\cos q_2
+  \right).
+\end{equation}
+
+\subsection{Cartesian Line Interpolation}
+
+If the manipulator must draw a straight line from $\bm{p}_0$ to $\bm{p}_1$, a set of
+intermediate Cartesian points is
+\begin{equation}
+  \bm{p}(s) = (1-s)\bm{p}_0+s\bm{p}_1,\qquad 0\le s\le 1.
+\end{equation}
+
+With $N$ interpolation points,
+\begin{equation}
+  s_k = \frac{k}{N-1},\qquad k=0,1,\ldots,N-1.
+\end{equation}
+Each point $\bm{p}(s_k)$ is converted into joint angles using the inverse kinematics.
+
+\subsection{Manipulator Jacobian}
+
+The velocity relationship is
+\begin{equation}
+  \dot{\bm{r}} = J(q_1,q_2)\dot{\bm{q}},
+\end{equation}
+where
+\begin{equation}
+  J =
+  \begin{bmatrix}
+    -l_1\sin q_1-l_2\sin(q_1+q_2) &
+    -l_2\sin(q_1+q_2)\\
+    l_1\cos q_1+l_2\cos(q_1+q_2) &
+    l_2\cos(q_1+q_2)
+  \end{bmatrix}.
+\end{equation}
+
+When the Jacobian is nonsingular, an inverse-Jacobian controller can use
+\begin{equation}
+  \dot{\bm{q}} = J^{-1}\dot{\bm{r}}_{\mathrm{cmd}}.
+\end{equation}
+
+Near singular configurations, a damped least-squares inverse is preferred:
+\begin{equation}
+  \dot{\bm{q}} =
+  J\T(JJ\T+\lambda^2I)^{-1}\dot{\bm{r}}_{\mathrm{cmd}},
+\end{equation}
+where $\lambda>0$ reduces large joint rates near singularities.
+
+\subsection{Tracking Error Metrics}
+
+For a commanded point $\bm{p}_{k}^{\mathrm{cmd}}$ and measured or simulated output
+point $\bm{p}_{k}^{\mathrm{out}}$, the pointwise drawing error is
+\begin{equation}
+  e_k = \left\|\bm{p}_{k}^{\mathrm{out}}-\bm{p}_{k}^{\mathrm{cmd}}\right\|_2.
+\end{equation}
+
+The mean and maximum tracking errors are
+\begin{align}
+  \bar{e} &= \frac{1}{N}\sum_{k=1}^{N}e_k,\\
+  e_{\max} &= \max_k e_k.
+\end{align}
+
+Backlash, compliance, pen slip, and insufficient interpolation density all increase
+these errors.
+
+\newpage
+\section{Project 4: Vision-Guided Differential-Drive Rover}
+
+\subsection{Differential-Drive Kinematics}
+
+Let the rover pose be
+\begin{equation}
+  \bm{x} =
+  \begin{bmatrix}
+    x\\y\\\theta
+  \end{bmatrix},
+\end{equation}
+where $(x,y)$ is the rover position and $\theta$ is the heading angle. The planar
+unicycle model is
+\begin{align}
+  \dot{x} &= v\cos\theta,\\
+  \dot{y} &= v\sin\theta,\\
+  \dot{\theta} &= \omega.
+\end{align}
+
+For wheel radius $r_w$ and axle track $b$, the body speed $v$ and yaw rate $\omega$
+are related to the right and left wheel rates $\dot{\phi}_R$ and $\dot{\phi}_L$ by
+\begin{align}
+  v &= \frac{r_w}{2}(\dot{\phi}_R+\dot{\phi}_L),\\
+  \omega &= \frac{r_w}{b}(\dot{\phi}_R-\dot{\phi}_L).
+\end{align}
+
+The inverse mapping is
+\begin{align}
+  \dot{\phi}_R &= \frac{1}{r_w}\left(v+\frac{b}{2}\omega\right),\\
+  \dot{\phi}_L &= \frac{1}{r_w}\left(v-\frac{b}{2}\omega\right).
+\end{align}
+
+\subsection{Pose Extraction from Vision}
+
+If the rover tag pose relative to the global tag is
+\begin{equation}
+  T_G^R =
+  \begin{bmatrix}
+    R_G^R & \bm{p}_G^R\\
+    \bm{0}\T & 1
+  \end{bmatrix},
+\end{equation}
+then the rover position is
+\begin{equation}
+  x = p_x,\qquad y=p_y.
+\end{equation}
+
+For a planar rover, the heading can be extracted from the rotation matrix as
+\begin{equation}
+  \theta = \operatorname{atan2}(R_{21},R_{11}).
+\end{equation}
+
+\subsection{Waypoint Steering Controller}
+
+For a waypoint $\bm{p}_d=[x_d\;y_d]\T$, define
+\begin{align}
+  \rho &= \sqrt{(x_d-x)^2+(y_d-y)^2},\\
+  \theta_d &= \operatorname{atan2}(y_d-y,x_d-x),\\
+  e_\theta &= \wrap(\theta_d-\theta).
+\end{align}
+
+A simple steering controller is
+\begin{align}
+  v &= k_v\rho\cos e_\theta,\\
+  \omega &= k_\theta e_\theta.
+\end{align}
+
+The factor $\cos e_\theta$ reduces forward speed when the rover is not pointed
+toward the waypoint. This usually improves tracking because the robot turns before
+driving aggressively.
+
+\subsection{Occupancy Map}
+
+An occupancy map discretizes the workspace into cells. Let
+\begin{equation}
+  m(i,j) =
+  \begin{cases}
+    1, & \text{cell }(i,j)\text{ is occupied},\\
+    0, & \text{cell }(i,j)\text{ is free}.
+  \end{cases}
+\end{equation}
+
+Obstacle inflation is commonly applied so that the planner avoids paths that pass
+too close to obstacles. If the rover radius is $r_R$ and the map resolution is
+$\Delta$, the inflation radius in cells is approximately
+\begin{equation}
+  n_{\mathrm{inflate}} = \left\lceil \frac{r_R}{\Delta} \right\rceil.
+\end{equation}
+
+\subsection{Artificial Potential Field Planner}
+
+The attractive potential toward a goal $\bm{q}_g$ can be written as
+\begin{equation}
+  U_{\mathrm{att}}(\bm{q}) =
+  \frac{1}{2}k_{\mathrm{att}}\|\bm{q}-\bm{q}_g\|^2.
+\end{equation}
+
+For an obstacle at distance $\rho(\bm{q})$, the repulsive potential is often modeled as
+\begin{equation}
+  U_{\mathrm{rep}}(\bm{q}) =
+  \begin{cases}
+    \frac{1}{2}k_{\mathrm{rep}}
+    \left(\frac{1}{\rho(\bm{q})}-\frac{1}{\rho_0}\right)^2,
+    & \rho(\bm{q})\le\rho_0,\\
+    0, & \rho(\bm{q})>\rho_0.
+  \end{cases}
+\end{equation}
+
+The total potential is
+\begin{equation}
+  U(\bm{q}) = U_{\mathrm{att}}(\bm{q})+U_{\mathrm{rep}}(\bm{q}).
+\end{equation}
+
+The desired direction of travel follows the negative gradient:
+\begin{equation}
+  \bm{v}_{\mathrm{des}} = -k_g\nabla U(\bm{q}).
+\end{equation}
+
+Potential fields are easy to implement, but they may produce local minima. This is
+why comparing them with a graph-search planner such as A* is useful.
+
+\subsection{A* Grid Search}
+
+A* assigns each candidate grid cell a score
+\begin{equation}
+  f(n)=g(n)+h(n),
+\end{equation}
+where $g(n)$ is the cost from the start to node $n$, and $h(n)$ is a heuristic
+estimate of the remaining cost to the goal. A common admissible heuristic for
+8-connected grid motion is Euclidean distance:
+\begin{equation}
+  h(n)=\sqrt{(x_g-x_n)^2+(y_g-y_n)^2}.
+\end{equation}
+
+The planner repeatedly expands the node with the smallest $f(n)$ until the goal is
+reached. Compared with potential fields, A* is less likely to get trapped in local
+minima, but the resulting path may be less smooth and may require post-processing
+before being sent to a physical rover.
+
+\section{Recommended Portfolio Presentation}
+
+For a graduate engineering portfolio, the calculations should be presented as
+supporting evidence rather than as the main story. A concise structure is:
+
+\begin{enumerate}
+  \item State the physical problem and assumptions.
+  \item Present the governing equations.
+  \item Show the control or planning law.
+  \item Report the performance metric.
+  \item Explain what the result says about the robot.
+\end{enumerate}
+
+The portfolio page can remain visual and readable, while this appendix provides the
+technical depth expected by engineering reviewers.
+
+\end{document}
